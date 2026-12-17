@@ -29,20 +29,6 @@ type RetryTransport struct {
 // RetryTransportOption is a functional option for configuring RetryTransport.
 type RetryTransportOption func(*RetryTransport)
 
-// WithMaxRetries sets the maximum number of retries.
-func WithMaxRetries(maxRetries int) RetryTransportOption {
-	return func(t *RetryTransport) {
-		t.maxRetries = maxRetries
-	}
-}
-
-// WithBackoffs sets custom backoff durations for each retry attempt.
-func WithBackoffs(backoffs []time.Duration) RetryTransportOption {
-	return func(t *RetryTransport) {
-		t.backoffs = backoffs
-	}
-}
-
 // NewRetryTransport creates a new RetryTransport wrapping the given base transport.
 // If base is nil, http.DefaultTransport is used.
 func NewRetryTransport(base http.RoundTripper, opts ...RetryTransportOption) *RetryTransport {

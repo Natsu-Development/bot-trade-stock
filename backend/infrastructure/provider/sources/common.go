@@ -108,9 +108,26 @@ func normalizePrices(prices []float64) []float64 {
 	return normalized
 }
 
-// TransformOHLCV converts normalized OHLCV data to MarketData slice.
-// Automatically normalizes prices from actual VND to thousands of VND if needed.
-func TransformOHLCV(data OHLCVData) []marketvo.MarketData {
+// marketDayRange returns q's calendar days as the Unix range of whole market days:
+// from the start date's midnight to the last second of the end date, both in
+// marketTz. Ending before the next day's midnight keeps every provider from
+// returning the next day's bar (SSI goes by the calendar day of `to`, ADR-0011).
+func marketDayRange(q marketvo.MarketDataQuery, marketTz *time.Location) (from, to int64) {
+	startYear, startMonth, startDay := q.StartDate.Date()
+	start := time.Date(startYear, startMonth, startDay, 0, 0, 0, 0, marketTz)
+
+	endYear, endMonth, endDay := q.EndDate.Date()
+	nextDayStart := time.Date(endYear, endMonth, endDay+1, 0, 0, 0, 0, marketTz)
+	end := nextDayStart.Add(-time.Second)
+
+	return start.Unix(), end.Unix()
+}
+
+// TransformOHLCV converts normalized OHLCV data to MarketData slice, dating each
+// bar by its calendar day in marketTz (the provider's market timezone), whatever
+// the process timezone is. Automatically normalizes prices from actual VND to
+// thousands of VND if needed.
+func TransformOHLCV(data OHLCVData, marketTz *time.Location) []marketvo.MarketData {
 	n := len(data.Timestamps)
 	if n == 0 {
 		return nil
@@ -127,7 +144,8 @@ func TransformOHLCV(data OHLCVData) []marketvo.MarketData {
 
 	result := make([]marketvo.MarketData, 0, n)
 	for i := 0; i < n; i++ {
-		t := time.Unix(data.Timestamps[i], 0)
+		stamp := time.Unix(data.Timestamps[i], 0)
+		t := stamp.In(marketTz)
 		var volume int64
 		if i < len(data.Volumes) {
 			volume = data.Volumes[i]

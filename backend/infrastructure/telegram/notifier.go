@@ -106,7 +106,7 @@ func iconForTitle(title string) string {
 	if strings.Contains(title, "Stock Alert") {
 		return "🔔"
 	}
-	return "⚠️" // Default for Early Signal, etc.
+	return "⚠️" // Default for any other title
 }
 
 // iconForLabel returns an icon based on the field label.

@@ -20,8 +20,9 @@ import "time"
 // a non-cron context must apply their own weekday/holiday filter beforehand.
 //
 // The caller must supply marketTz — the *time.Location HoSE operates in. By
-// existing convention this is Asia/Ho_Chi_Minh, loaded once at startup
-// (wire/app.go) and threaded through JobDependencies.MarketTimezone. The
+// existing convention this is Asia/Ho_Chi_Minh, loaded once at startup from
+// MARKET_TIMEZONE (config.LoadInfraFromEnv) and threaded through
+// JobDependencies.MarketTimezone. The
 // domain VO does not hardcode the zone; injection keeps the binary's "what is
 // Vietnam time?" answer single-sourced. Pure: no I/O, no logging.
 func IsHoSEActiveQuoteWindow(t time.Time, marketTz *time.Location) bool {

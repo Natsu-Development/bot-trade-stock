@@ -52,13 +52,15 @@ type vpsStockItem struct {
 
 // VPSProvider implements Provider using VPS TradingView-compatible API.
 type VPSProvider struct {
-	client *http.Client
+	client   *http.Client
+	marketTz *time.Location
 }
 
-// NewVPS creates a new VPS provider.
-func NewVPS(client *http.Client) contract.Provider {
+// NewVPS creates a new VPS provider that requests and dates bars in marketTz.
+func NewVPS(client *http.Client, marketTz *time.Location) contract.Provider {
 	return &VPSProvider{
-		client: client,
+		client:   client,
+		marketTz: marketTz,
 	}
 }
 
@@ -79,12 +81,13 @@ func (p *VPSProvider) FetchBars(
 		return nil, fmt.Errorf("vps: %w", contract.ErrNoData)
 	}
 
+	from, to := marketDayRange(q, p.marketTz)
 	url := fmt.Sprintf("%s/history?symbol=%s&resolution=%s&from=%d&to=%d",
 		vpsHistBaseURL,
 		q.Symbol,
 		MapIntervalToTradingView(string(q.Interval)),
-		q.StartDate.Unix(),
-		q.EndDate.Add(24*time.Hour).Unix(),
+		from,
+		to,
 	)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -125,7 +128,7 @@ func (p *VPSProvider) FetchBars(
 		Lows:       chartResp.Lows,
 		Closes:     chartResp.Closes,
 		Volumes:    chartResp.Volumes,
-	})
+	}, p.marketTz)
 
 	return result, nil
 }

@@ -49,10 +49,11 @@ func (uc *AlertComputeUseCase) RefreshAlertTrendline(ctx context.Context) error 
 	if uc.trendlineStore == nil {
 		return nil
 	}
-	bars, _, ok := uc.snapshots.BarSeries()
-	if !ok {
+	snap := uc.snapshots.Load()
+	if snap == nil {
 		return nil // no bars yet (boot, before the first live refresh)
 	}
+	bars := snap.Bars
 	configs, err := uc.configRepo.GetAll(ctx)
 	if err != nil {
 		return fmt.Errorf("eager alert-level publish: load configs: %w", err)
@@ -96,13 +97,13 @@ func (uc *AlertComputeUseCase) RecomputeForConfig(ctx context.Context, configID 
 		return nil
 	}
 
-	bars, _, ok := uc.snapshots.BarSeries()
-	if !ok {
+	snap := uc.snapshots.Load()
+	if snap == nil {
 		// No bars yet (edited before the first live refresh); the first refresh covers it.
 		return nil
 	}
 
-	uc.trendlineStore.Publish(configID, uc.computeAlertTrendline(bars, cfg, symbols))
+	uc.trendlineStore.Publish(configID, uc.computeAlertTrendline(snap.Bars, cfg, symbols))
 	return nil
 }
 

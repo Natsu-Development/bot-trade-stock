@@ -23,9 +23,10 @@ func NewPresentation(cfg *config.InfraConfig, app *AppServices) *Presentation {
 	configHandler := presHandler.NewConfigHandler(app.ConfigUC)
 	stockHandler := presHandler.NewStockHandler(app.StockMetrics)
 	analyzeHandler := presHandler.NewAnalyzeHandler(app.Analyzer, cfg.AnalysisWindowBars)
+	historyHandler := presHandler.NewHistoryHandler(app.ChartHistory, cfg.AnalysisWindowBars)
 
 	// Router
-	router := presHTTP.NewRouter(configHandler, stockHandler, analyzeHandler)
+	router := presHTTP.NewRouter(configHandler, stockHandler, analyzeHandler, historyHandler)
 
 	return &Presentation{
 		Router: router,

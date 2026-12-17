@@ -36,22 +36,6 @@ func New(cfg Config) (*zap.Logger, error) {
 	return zapConfig.Build()
 }
 
-// NewDevelopment creates a development logger with sensible defaults.
-func NewDevelopment() (*zap.Logger, error) {
-	return New(Config{
-		Level:       "debug",
-		Environment: "development",
-	})
-}
-
-// NewProduction creates a production logger with sensible defaults.
-func NewProduction() (*zap.Logger, error) {
-	return New(Config{
-		Level:       "info",
-		Environment: "production",
-	})
-}
-
 // SetGlobal creates a logger and sets it as the global zap logger.
 // After calling this, zap.L() returns the configured logger anywhere in the codebase.
 // This eliminates the need to pass logger as a parameter throughout the application.

@@ -21,13 +21,9 @@ func init() {
 
 // AnalyzeBreakout analyzes prepared data for a potential resistance-trendline
 // breakout and reports a message plus whether the signal fired.
-func AnalyzeBreakout(ctx context.Context, data *appPrep.DataPrepare, uc *appTrendline.BreakoutUseCase, interval string) (outbound.Message, bool, error) {
-	_, signals, err := uc.Execute(data)
-	if err != nil {
-		return outbound.Message{}, false, err
-	}
-
-	sig, ok := firstSignalOfType(signals, analysisvo.BreakoutPotential)
+func AnalyzeBreakout(ctx context.Context, data *appPrep.DataPrepare, uc *appTrendline.TrendlineUseCase, interval string) (outbound.Message, bool, error) {
+	_, resistance := uc.Execute(data)
+	sig, ok := firstSignalOfType(resistance.Signals, analysisvo.BreakoutPotential)
 	// Only fire when the signal is within the user's signal recency window.
 	if !ok || !withinSignalWindow(sig.Time, data.Config.SignalDaysThreshold) {
 		return outbound.Message{}, false, nil
@@ -73,7 +69,7 @@ func NewBreakoutJobsFromDeps(deps registry.JobDependencies) ([]inbound.Job, erro
 				return cfg.SymbolsWithEnabledCondition(configvo.TriggerTypeBreakoutMTF)
 			},
 			analyze: func(ctx context.Context, data *appPrep.DataPrepare, interval string) (outbound.Message, bool, error) {
-				return AnalyzeBreakout(ctx, data, deps.BreakoutUC, interval)
+				return AnalyzeBreakout(ctx, data, deps.TrendlineUC, interval)
 			},
 		})
 	}

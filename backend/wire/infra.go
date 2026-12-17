@@ -99,7 +99,7 @@ func buildProviderPool(
 	maxRPS := float64(cfg.MaxProviderRPS)
 
 	for name, factory := range providerRegistry.GlobalRegistry().AllFactories() {
-		p := factory(httpClient)
+		p := factory(httpClient, cfg.MarketTimezone)
 		bucket := provider.NewTokenBucket(name, initialRPS, maxRPS)
 		wrapped = append(wrapped, provider.NewWrappedProvider(p, bucket, providerMetrics))
 

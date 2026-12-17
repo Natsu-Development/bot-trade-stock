@@ -9,13 +9,18 @@ import (
 	marketvo "backend/domain/shared/valueobject/market"
 )
 
-// ComputeSignalFlags runs the trendline + RSI-divergence analysis for one symbol's
-// bars under a single config and returns the six boolean screener flags as a
-// VALUE. It serves the screener's per-config signals ONLY — the tick-time resistance/support
+// ComputeSignalFlags runs the trendline, RSI-divergence, RSI-vs-smoothing-line and
+// EMA 9 / EMA 21 crossing analysis for one symbol's bars under a single config and
+// returns the ten boolean screener flags as a VALUE. It serves the screener's per-config signals ONLY — the tick-time resistance/support
 // levels are produced separately by ComputeAlertTrendline, so neither path computes work
 // the other discards.
 //
-// It is pure: it never mutates the input bars slice nor any shared aggregate —
+// It is interval-agnostic: the same function runs on daily or weekly bars.
+// Bar-count settings (pivot period, divergence range, trendline lines) count
+// bars of whatever interval the series has, while the recency window is
+// cfg.SignalDaysThreshold calendar days measured back from now.
+//
+// It never mutates the input bars slice nor any shared aggregate —
 // CalculateRSI allocates a fresh slice, and every downstream reader works off
 // that copy.
 func ComputeSignalFlags(bars []marketvo.MarketData, cfg *configagg.TradingConfig) analysisvo.SignalFlags {
@@ -27,7 +32,8 @@ func ComputeSignalFlags(bars []marketvo.MarketData, cfg *configagg.TradingConfig
 	rangeMin := cfg.Divergence.RangeMin
 	rangeMax := cfg.Divergence.RangeMax
 	maxLines := cfg.Trendline.MaxLines
-	signalThreshold := time.Now().AddDate(0, 0, -cfg.SignalDaysThreshold)
+	now := time.Now()
+	signalThreshold := now.AddDate(0, 0, -cfg.SignalDaysThreshold)
 
 	if len(bars) < rsiPeriod+1 {
 		return sig
@@ -37,14 +43,10 @@ func ComputeSignalFlags(bars []marketvo.MarketData, cfg *configagg.TradingConfig
 	// window (no post-RSI trim) — RSI=0 warmup bars are inert in pivot detection.
 	dataWithRSI := sharedservice.CalculateRSI(bars, rsiPeriod)
 
-	// 2. Find RSI pivots for divergence detection (must use FieldRSI). The price
-	// pivots + trendline signals come from the shared trendlineSignals helper.
-	rsiHighPivots := FindHighPivots(dataWithRSI, analysisvo.FieldRSI, pivotPeriod)
-	rsiLowPivots := FindLowPivots(dataWithRSI, analysisvo.FieldRSI, pivotPeriod)
-
-	// 3. Detect divergences using config values
-	bullishDivergences := FindBullishDivergences(rsiLowPivots, rangeMin, rangeMax)
-	bearishDivergences := FindBearishDivergences(rsiHighPivots, rangeMin, rangeMax)
+	// 2. RSI divergences: the detector finds the RSI pivots itself, with the fixed
+	// divergence pivot period (the trendline signals below use cfg.PivotPeriod).
+	bullishDivergences := FindBullishDivergences(dataWithRSI, rangeMin, rangeMax)
+	bearishDivergences := FindBearishDivergences(dataWithRSI, rangeMin, rangeMax)
 
 	// Check divergence dates - use second pivot date (most recent point)
 	if len(bullishDivergences) > 0 {
@@ -60,6 +62,12 @@ func ComputeSignalFlags(bars []marketvo.MarketData, cfg *configagg.TradingConfig
 			sig.HasBearishRSI = true
 		}
 	}
+
+	// 3. RSI vs its smoothing line: the most recent crossing, if inside the window.
+	sig.RSICrossAboveMA, sig.RSICrossBelowMA = rsiMACrossWithin(dataWithRSI, rsiPeriod, signalThreshold)
+
+	// 3b. EMA 9 vs EMA 21 of the close: the most recent crossing, if inside the window.
+	sig.EMACrossAbove, sig.EMACrossBelow = emaCrossWithin(dataWithRSI, signalThreshold)
 
 	// 4. Trendline breakout/breakdown signals (shared price-pivot pipeline).
 	breakoutSignals, breakdownSignals := trendlineSignals(dataWithRSI, pivotPeriod, maxLines, proximityPct)
@@ -127,10 +135,9 @@ func ComputeAlertTrendline(bars []marketvo.MarketData, cfg *configagg.TradingCon
 // reads only price fields (High/Low/Close/Index/Date) and never the RSI field, so
 // callers may pass either the raw bars or the RSI-augmented series interchangeably.
 func trendlineSignals(data []marketvo.MarketData, pivotPeriod, maxLines int, proximityPct float64) (breakout, breakdown []analysisvo.Signal) {
-	highPivots := FindHighPivots(data, analysisvo.FieldHigh, pivotPeriod)
-	lowPivots := FindLowPivots(data, analysisvo.FieldLow, pivotPeriod)
-	breakdown = GenerateSupportSignals(BuildSupportTrendlines(lowPivots, maxLines), data, proximityPct)
-	breakout = GenerateResistanceSignals(BuildResistanceTrendlines(highPivots, maxLines), data, proximityPct)
+	support, resistance := BuildPriceTrendlines(data, pivotPeriod, maxLines)
+	breakdown = GenerateSupportSignals(support, data, proximityPct)
+	breakout = GenerateResistanceSignals(resistance, data, proximityPct)
 	return breakout, breakdown
 }
 
@@ -162,6 +169,47 @@ func nearestLevelFromSignals(signals []analysisvo.Signal, want analysisvo.Signal
 		}
 	}
 	return best
+}
+
+// rsiMACrossWithin reports the direction of the most recent crossing between the
+// RSI carried by data (CalculateRSI output for rsiPeriod) and its
+// EMA(RSISmoothingPeriod) smoothing line — the chart's RSI-MA line — when that
+// crossing's bar is dated within threshold. Warm-up is decided by bar index, not a
+// 0 value: RSI is legitimately 0 after an unbroken decline.
+func rsiMACrossWithin(data []marketvo.MarketData, rsiPeriod int, threshold time.Time) (above, below bool) {
+	ma := sharedservice.RSISmoothingSeries(data, rsiPeriod)
+	return latestCrossWithin(data, marketvo.FieldRSI.ValuesFrom(data), ma, sharedservice.RSISmoothingStart(rsiPeriod), threshold)
+}
+
+// emaCrossWithin reports the direction of the most recent crossing between EMA 9
+// and EMA 21 of the close — the same EMAs as the ema_9 / ema_21 screener metrics —
+// when that crossing's bar is dated within threshold.
+func emaCrossWithin(data []marketvo.MarketData, threshold time.Time) (above, below bool) {
+	closes := marketvo.FieldClose.ValuesFrom(data)
+	fast := sharedservice.EMASeries(closes, marketvo.EMAFastPeriod)
+	slow := sharedservice.EMASeries(closes, marketvo.EMASlowPeriod)
+	return latestCrossWithin(data, fast, slow, marketvo.EMASlowPeriod-1, threshold)
+}
+
+// latestCrossWithin reports the direction of the most recent crossing of line a
+// over line b (ta.crossover / ta.crossunder semantics, see CrossedAbove /
+// CrossedBelow), when that crossing's bar is dated within threshold. a and b are
+// aligned 1:1 with data and both formed from index firstFormed, so a crossing at
+// bar i needs i > firstFormed. At most one result is true: a later crossing in the
+// other direction supersedes an earlier one.
+func latestCrossWithin(data []marketvo.MarketData, a, b []float64, firstFormed int, threshold time.Time) (above, below bool) {
+	for i := len(data) - 1; i > firstFormed; i-- {
+		if !isSignalWithinDays(data[i].Date, threshold) {
+			return false, false // bars are chronological: every earlier one is older
+		}
+		if sharedservice.CrossedAbove(a[i-1], b[i-1], a[i], b[i]) {
+			return true, false
+		}
+		if sharedservice.CrossedBelow(a[i-1], b[i-1], a[i], b[i]) {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // isSignalWithinDays checks if a date string (YYYY-MM-DD) is within threshold.

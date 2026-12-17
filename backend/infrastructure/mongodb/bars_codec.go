@@ -15,8 +15,8 @@ import (
 // decoder that would mis-read it.
 const barsCodecVersion = "gob+gzip/v1"
 
-// encodeBars serializes the per-symbol raw-bar map into a compact, compressed blob:
-// gob (compact binary for the homogeneous map[string][]MarketData) wrapped in gzip.
+// encodeBars serializes one interval's per-symbol raw-bar map into a compact,
+// compressed blob: gob (compact binary for the homogeneous map) wrapped in gzip.
 // The bars are the raw OHLCV series Layer 2 recomputes per-config signals from; the
 // blob is opaque storage (never queried by field), so a binary codec is fine.
 func encodeBars(bars map[string][]marketvo.MarketData) ([]byte, error) {

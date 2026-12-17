@@ -2,20 +2,21 @@ package registry
 
 import (
 	"net/http"
-	"sync"
+	"time"
 
 	"backend/infrastructure/provider/contract"
 )
 
-// ProviderFactory creates a Provider instance.
-type ProviderFactory func(client *http.Client) contract.Provider
+// ProviderFactory creates a Provider instance. marketTz is the market's clock
+// (MARKET_TIMEZONE): the provider maps a query's calendar days to its request range
+// and dates each bar in it.
+type ProviderFactory func(client *http.Client, marketTz *time.Location) contract.Provider
 
 // Global registry instance.
 var globalRegistry = NewProviderRegistry()
 
 // ProviderRegistry stores provider factories.
 type ProviderRegistry struct {
-	mu        sync.RWMutex
 	factories map[string]ProviderFactory
 }
 

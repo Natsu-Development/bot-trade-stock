@@ -6,10 +6,10 @@ import (
 
 	"backend/application/dto"
 	"backend/application/port/inbound"
-	"backend/application/port/outbound"
 	appPrep "backend/application/usecase/analyze/prep"
 	appRsi "backend/application/usecase/analyze/rsi"
 	appTrendline "backend/application/usecase/analyze/trendline"
+	"backend/application/usecase/helper"
 	marketvo "backend/domain/shared/valueobject/market"
 
 	"go.uber.org/zap"
@@ -17,39 +17,28 @@ import (
 
 var _ inbound.Analyzer = (*AnalyzeUseCase)(nil)
 
-// AnalyzeUseCase orchestrates analysis by composing specialized use cases.
-// Returns a plain DTO - no aggregate wrapper needed.
-// Used by the HTTP API for full analysis results.
+// AnalyzeUseCase serves GET /analyze: it runs the specialized analysis use cases
+// (bullish/bearish RSI divergence, trendlines) on the window and returns them with
+// the window's chart bars. Its input comes from the same Preparer as the alert jobs'.
 type AnalyzeUseCase struct {
 	preparer         *appPrep.Preparer
 	bullishUsecase   *appRsi.BullishRSIUseCase
 	bearishUsecase   *appRsi.BearishRSIUseCase
-	breakdownUsecase *appTrendline.BreakdownUseCase
-	breakoutUsecase  *appTrendline.BreakoutUseCase
-	configManager    inbound.ConfigManager
+	trendlineUsecase *appTrendline.TrendlineUseCase
 }
 
-// NewAnalyzer creates a new unified analysis use case.
-// It composes specialized use cases while maintaining backward compatibility.
-func NewAnalyzer(
-	configManager inbound.ConfigManager,
-	marketDataGateway outbound.MarketGateway,
-) *AnalyzeUseCase {
-	preparer := appPrep.NewPreparer(configManager, marketDataGateway)
-
+// NewAnalyzer creates the /analyze use case.
+func NewAnalyzer(preparer *appPrep.Preparer) *AnalyzeUseCase {
 	return &AnalyzeUseCase{
 		preparer:         preparer,
 		bullishUsecase:   appRsi.NewBullishRSIUseCase(),
 		bearishUsecase:   appRsi.NewBearishRSIUseCase(),
-		breakdownUsecase: appTrendline.NewBreakdownUseCase(),
-		breakoutUsecase:  appTrendline.NewBreakoutUseCase(),
-		configManager:    configManager,
+		trendlineUsecase: appTrendline.NewTrendlineUseCase(),
 	}
 }
 
-// Execute performs all analysis for a symbol.
-// Composes results from specialized use cases into a unified result.
-// Returns a plain DTO with combined divergences and computed trendline data points.
+// Execute analyzes q's window and returns the divergences, trendlines and signals
+// together with the window's chart bars (price_history).
 func (uc *AnalyzeUseCase) Execute(
 	ctx context.Context,
 	q marketvo.MarketDataQuery,
@@ -62,13 +51,11 @@ func (uc *AnalyzeUseCase) Execute(
 		zap.String("configID", configID),
 	)
 
-	// Prepare data ONCE - all use cases share the same prepared data
 	prepared, err := uc.preparer.Prepare(ctx, q, configID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Run specialized use cases with prepared data (no I/O in use cases)
 	bullishResult, err := uc.bullishUsecase.Execute(prepared)
 	if err != nil {
 		return nil, err
@@ -79,23 +66,15 @@ func (uc *AnalyzeUseCase) Execute(
 		return nil, err
 	}
 
-	breakdownTrendlines, breakdownSignals, err := uc.breakdownUsecase.Execute(prepared)
-	if err != nil {
-		return nil, err
-	}
-
-	breakoutTrendlines, breakoutSignals, err := uc.breakoutUsecase.Execute(prepared)
-	if err != nil {
-		return nil, err
-	}
+	support, resistance := uc.trendlineUsecase.Execute(prepared)
 
 	// Combine results
 	divergences := append(bullishResult, bearishResult...)
-	trendlines := append(breakdownTrendlines, breakoutTrendlines...)
-	signals := append(breakdownSignals, breakoutSignals...)
-	priceHistoryDTOs := dto.ToMarketDataDTOs(prepared.Data)
+	trendlines := append(support.Trendlines, resistance.Trendlines...)
+	signals := append(support.Signals, resistance.Signals...)
+	rsiPeriod := int(prepared.Config.RSIPeriod)
+	priceHistoryDTOs := helper.ChartBars(prepared.Warmup, prepared.Data, rsiPeriod)
 
-	// Build result
 	result := &dto.AnalysisResult{
 		Symbol:       symbol,
 		Divergences:  divergences,

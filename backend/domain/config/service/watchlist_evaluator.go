@@ -62,15 +62,15 @@ func (e *WatchlistEvaluator) Evaluate(
 			}, true
 		}
 	case configvo.TriggerTypeVolumeSpike:
-		if metrics == nil || metrics.VolumeSMA20 <= 0 {
+		if metrics == nil || metrics.BarMetrics.VolumeSMA20 <= 0 {
 			return EvaluationResult{}, false
 		}
-		pct := float64(quote.TotalTradedQty) / float64(metrics.VolumeSMA20) * 100
+		pct := float64(quote.TotalTradedQty) / float64(metrics.BarMetrics.VolumeSMA20) * 100
 		if pct >= cond.Threshold {
 			return EvaluationResult{
 				Label: configvo.LabelVolumeSpike,
 				Value: fmt.Sprintf("%.0f%% ≥ %.0f%% SMA20 (vol %d vs avg %d)",
-					pct, cond.Threshold, quote.TotalTradedQty, metrics.VolumeSMA20),
+					pct, cond.Threshold, quote.TotalTradedQty, metrics.BarMetrics.VolumeSMA20),
 			}, true
 		}
 	case configvo.TriggerTypeTransactionVolumeSpike:
@@ -154,13 +154,13 @@ func resolveMA(reference string, metrics *metricsagg.StockMetrics) (float64, boo
 	var ma float64
 	switch configvo.MAReference(reference) {
 	case configvo.MAReferenceEMA9:
-		ma = metrics.EMA9
+		ma = metrics.BarMetrics.EMA9
 	case configvo.MAReferenceEMA21:
-		ma = metrics.EMA21
-	case configvo.MAReferenceEMA50:
-		ma = metrics.EMA50
+		ma = metrics.BarMetrics.EMA21
+	case configvo.MAReferenceSMA50:
+		ma = metrics.BarMetrics.SMA50
 	case configvo.MAReferenceSMA200:
-		ma = metrics.SMA200
+		ma = metrics.BarMetrics.SMA200
 	default:
 		return 0, false
 	}

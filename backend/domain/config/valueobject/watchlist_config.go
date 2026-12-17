@@ -14,10 +14,9 @@ var (
 	ErrInvalidTriggerType = errors.New("alert type must be one of: 'price_above', 'price_below', " +
 		"'volume_spike', 'transaction_volume_spike', 'trendline_breakout', 'trendline_breakdown', " +
 		"'price_cross_above', 'price_cross_below', 'bullish_divergence', 'bearish_divergence', " +
-		"'bullish_divergence_early', 'bearish_divergence_early', " +
 		"'trendline_breakout_mtf', 'trendline_breakdown_mtf'")
 	ErrInvalidAlertThreshold = errors.New("alert threshold must be greater than 0")
-	ErrInvalidMAReference    = errors.New("alert reference must be one of: 'ema9', 'ema21', 'ema50', 'sma200'")
+	ErrInvalidMAReference    = errors.New("alert reference must be one of: 'ema9', 'ema21', 'sma50', 'sma200'")
 )
 
 // TriggerType identifies the kind of alert condition.
@@ -34,11 +33,6 @@ const (
 	TriggerTypePriceCrossBelow        TriggerType = "price_cross_below"
 	TriggerTypeBullishDivergence      TriggerType = "bullish_divergence"
 	TriggerTypeBearishDivergence      TriggerType = "bearish_divergence"
-	// Early (forming/unconfirmed) divergence types. Independent of the confirmed
-	// types above: each is its own per-symbol condition with its own enabled flag,
-	// so firing/auto-disabling one never affects the other.
-	TriggerTypeBullishDivergenceEarly TriggerType = "bullish_divergence_early"
-	TriggerTypeBearishDivergenceEarly TriggerType = "bearish_divergence_early"
 	// Multi-timeframe trendline types are owned by the analyze jobs (breakout/
 	// breakdown), which scan all configured intervals — distinct from the
 	// day-interval potential trendline tick alerts above.
@@ -52,27 +46,25 @@ type MAReference string
 const (
 	MAReferenceEMA9   MAReference = "ema9"
 	MAReferenceEMA21  MAReference = "ema21"
-	MAReferenceEMA50  MAReference = "ema50"
+	MAReferenceSMA50  MAReference = "sma50"
 	MAReferenceSMA200 MAReference = "sma200"
 )
 
 // Canonical display labels for each TriggerType. Single source of truth for
 // notification rendering (telegram notifier reads them via configvo.Label*).
 const (
-	LabelPriceAbove             = "Price Above"
-	LabelPriceBelow             = "Price Below"
-	LabelVolumeSpike            = "Volume Spike"
-	LabelMatchedVolumeBurst     = "Matched Volume Burst"
-	LabelTrendlineBreakout      = "Trendline Breakout"
-	LabelTrendlineBreakdown     = "Trendline Breakdown"
-	LabelPriceCrossAbove        = "Price Cross Above MA"
-	LabelPriceCrossBelow        = "Price Cross Below MA"
-	LabelBullishDivergence      = "Bullish Divergence"
-	LabelBearishDivergence      = "Bearish Divergence"
-	LabelBullishDivergenceEarly = "Bullish Divergence (Early)"
-	LabelBearishDivergenceEarly = "Bearish Divergence (Early)"
-	LabelBreakoutMTF            = "Trendline Breakout (All Timeframes)"
-	LabelBreakdownMTF           = "Trendline Breakdown (All Timeframes)"
+	LabelPriceAbove         = "Price Above"
+	LabelPriceBelow         = "Price Below"
+	LabelVolumeSpike        = "Volume Spike"
+	LabelMatchedVolumeBurst = "Matched Volume Burst"
+	LabelTrendlineBreakout  = "Trendline Breakout"
+	LabelTrendlineBreakdown = "Trendline Breakdown"
+	LabelPriceCrossAbove    = "Price Cross Above MA"
+	LabelPriceCrossBelow    = "Price Cross Below MA"
+	LabelBullishDivergence  = "Bullish Divergence"
+	LabelBearishDivergence  = "Bearish Divergence"
+	LabelBreakoutMTF        = "Trendline Breakout (All Timeframes)"
+	LabelBreakdownMTF       = "Trendline Breakdown (All Timeframes)"
 )
 
 // NewTriggerType creates a validated TriggerType.
@@ -84,7 +76,6 @@ func NewTriggerType(value string) (TriggerType, error) {
 		TriggerTypeTrendlineBreakout, TriggerTypeTrendlineBreakdown,
 		TriggerTypePriceCrossAbove, TriggerTypePriceCrossBelow,
 		TriggerTypeBullishDivergence, TriggerTypeBearishDivergence,
-		TriggerTypeBullishDivergenceEarly, TriggerTypeBearishDivergenceEarly,
 		TriggerTypeBreakoutMTF, TriggerTypeBreakdownMTF:
 		return at, nil
 	default:
@@ -97,7 +88,7 @@ func NewMAReference(value string) (MAReference, error) {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	ref := MAReference(normalized)
 	switch ref {
-	case MAReferenceEMA9, MAReferenceEMA21, MAReferenceEMA50, MAReferenceSMA200:
+	case MAReferenceEMA9, MAReferenceEMA21, MAReferenceSMA50, MAReferenceSMA200:
 		return ref, nil
 	default:
 		return "", ErrInvalidMAReference
@@ -107,8 +98,7 @@ func NewMAReference(value string) (MAReference, error) {
 // IsDivergence reports whether the type is one of the RSI-divergence types,
 // which are evaluated by the analyze jobs (fresh history), not the tick path.
 func (t TriggerType) IsDivergence() bool {
-	return t == TriggerTypeBullishDivergence || t == TriggerTypeBearishDivergence ||
-		t == TriggerTypeBullishDivergenceEarly || t == TriggerTypeBearishDivergenceEarly
+	return t == TriggerTypeBullishDivergence || t == TriggerTypeBearishDivergence
 }
 
 // IsTrendlineMTF reports whether the type is one of the multi-timeframe trendline
@@ -143,7 +133,7 @@ func (t TriggerType) RequiresReference() bool {
 
 // TriggerCondition defines a single trigger condition for a watchlist item.
 // Condition identity for dedup/scoped updates is (Type, Reference): a symbol may
-// hold price_cross_above@ema9 and price_cross_above@ema50 as distinct conditions.
+// hold price_cross_above@ema9 and price_cross_above@sma50 as distinct conditions.
 type TriggerCondition struct {
 	Type      TriggerType `bson:"type"`
 	Threshold float64     `bson:"threshold"`

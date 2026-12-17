@@ -34,9 +34,8 @@ type AnalysisResult struct {
 // DivergenceDTO represents a detected divergence pattern for JSON marshaling.
 // Combines both bullish and bearish divergences with a type field.
 type DivergenceDTO struct {
-	Type    string       `json:"type"`
-	IsEarly bool         `json:"is_early"`
-	Points  []PivotPoint `json:"divergence_points"`
+	Type   string       `json:"type"`
+	Points []PivotPoint `json:"divergence_points"`
 }
 
 // PivotPoint represents a pivot point used in divergence detection.
@@ -70,7 +69,11 @@ type SignalDTO struct {
 	PriceLine float64 `json:"price_line"`
 }
 
-// MarketDataDTO represents OHLCV data for JSON marshaling.
+// MarketDataDTO is one chart bar for JSON marshaling: OHLCV plus the per-bar
+// indicator lines the chart draws. Indicator fields are 0 on warm-up bars (not
+// enough history yet). The lines are computed over extra warm-up history fetched
+// before the first bar, so they are fully formed (and RSI is converged, matching
+// long-history platforms like FireAnt) from the first displayed bar.
 type MarketDataDTO struct {
 	Index  int     `json:"index"`
 	Date   string  `json:"date"`
@@ -79,7 +82,18 @@ type MarketDataDTO struct {
 	Low    float64 `json:"low"`
 	Close  float64 `json:"close"`
 	Volume int64   `json:"volume"`
-	RSI    float64 `json:"rsi"`
+	RSI    float64 `json:"rsi"`    // Wilder RSI(config period)
+	RSIMA  float64 `json:"rsi_ma"` // EMA(14) of RSI — the RSI smoothing line
+	MA50   float64 `json:"ma_50"`  // SMA(50) of close
+	MA200  float64 `json:"ma_200"` // SMA(200) of close
+}
+
+// PriceHistoryResult is the response for the chart's scroll-back request: the
+// bars before a given date, carrying the same indicator lines as the analyze
+// response's price_history so older chunks join it seamlessly. An empty
+// PriceHistory means no older data exists.
+type PriceHistoryResult struct {
+	PriceHistory []MarketDataDTO `json:"price_history"`
 }
 
 // ToDivergenceDTOs converts a slice of domain Divergences to DivergenceDTOs.
@@ -87,8 +101,7 @@ func ToDivergenceDTOs(divs []analysisvo.Divergence) []DivergenceDTO {
 	result := make([]DivergenceDTO, len(divs))
 	for i, div := range divs {
 		result[i] = DivergenceDTO{
-			Type:    string(div.Type),
-			IsEarly: div.IsEarly,
+			Type: string(div.Type),
 			Points: []PivotPoint{
 				{Price: div.FirstPivot.Close, Date: div.FirstPivot.Date},
 				{Price: div.SecondPivot.Close, Date: div.SecondPivot.Date},
@@ -137,8 +150,9 @@ func ToSignalDTOs(signals []analysisvo.Signal) []SignalDTO {
 	return result
 }
 
-// ToMarketDataDTOs converts a slice of domain MarketData to MarketDataDTOs.
-func ToMarketDataDTOs(data []marketvo.MarketData) []MarketDataDTO {
+// ToMarketDataDTOs converts chart bars to MarketDataDTOs, taking every indicator
+// field (RSI included) from lines, which are aligned 1:1 with data.
+func ToMarketDataDTOs(data []marketvo.MarketData, lines marketvo.IndicatorLines) []MarketDataDTO {
 	result := make([]MarketDataDTO, len(data))
 	for i, d := range data {
 		result[i] = MarketDataDTO{
@@ -149,7 +163,10 @@ func ToMarketDataDTOs(data []marketvo.MarketData) []MarketDataDTO {
 			Low:    d.Low,
 			Close:  d.Close,
 			Volume: d.Volume,
-			RSI:    d.RSI,
+			RSI:    lines.RSI[i],
+			RSIMA:  lines.RSIMA[i],
+			MA50:   lines.MA50[i],
+			MA200:  lines.MA200[i],
 		}
 	}
 	return result

@@ -15,6 +15,7 @@ func NewRouter(
 	configHandler *handler.ConfigHandler,
 	stockHandler *handler.StockHandler,
 	analyzeHandler *handler.AnalyzeHandler,
+	historyHandler *handler.HistoryHandler,
 ) *gin.Engine {
 	// Set Gin to release mode
 	gin.SetMode(gin.ReleaseMode)
@@ -46,6 +47,9 @@ func NewRouter(
 
 	// Unified analysis endpoint - returns all analysis types in one call
 	router.GET("/analyze/:symbol", analyzeHandler.Analyze)
+
+	// Chart scroll-back - older bars (with indicator lines) before a given date
+	router.GET("/history/:symbol", historyHandler.History)
 
 	// Stock metrics endpoints
 	// POST /stocks/recompute - Recompute per-config signals from cached bars (no provider fetch)

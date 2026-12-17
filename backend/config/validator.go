@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Validation helpers
@@ -52,6 +53,23 @@ func getBoolEnv(key string, errors *[]string) bool {
 	}
 
 	return boolValue
+}
+
+// getTimezoneEnv reads a required IANA timezone name (e.g. "Asia/Ho_Chi_Minh") and
+// loads it, recording an error when it is unset or unknown.
+func getTimezoneEnv(key string, errors *[]string) *time.Location {
+	name := os.Getenv(key)
+	if name == "" {
+		*errors = append(*errors, fmt.Sprintf("- %s is required", key))
+		return nil
+	}
+
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		*errors = append(*errors, fmt.Sprintf("- %s must be an IANA timezone name: %v", key, err))
+		return nil
+	}
+	return loc
 }
 
 func getLogLevelEnv(key string, errors *[]string) string {

@@ -32,7 +32,7 @@ type WatchlistJob struct {
 	configRepo    outbound.ConfigRepository
 	quoteProvider outbound.QuoteProvider
 	// snapshotStore is the lock-free shared metrics snapshot the tick reads directly
-	// (base metrics for volume_spike + price-cross MAs) via MetricsBySymbol — the
+	// (base metrics for volume_spike + price-cross MAs) via Load().Base — the
 	// service-layer cache, NOT the StockMetricsManager use case. May be nil before
 	// the cache warms; the evaluator treats nil metrics as "skip volume_spike".
 	snapshotStore *appService.SnapshotStore
@@ -129,7 +129,9 @@ func (j *WatchlistJob) Execute(ctx context.Context) error {
 	// treats nil metrics as "skip volume_spike".
 	var metricsBySymbol map[string]*metricsagg.StockMetrics
 	if j.snapshotStore != nil {
-		metricsBySymbol = j.snapshotStore.MetricsBySymbol()
+		if snap := j.snapshotStore.Load(); snap != nil {
+			metricsBySymbol = snap.Base
+		}
 	}
 
 	// O(1) reference swap: prev = last tick's map, install current for next tick.

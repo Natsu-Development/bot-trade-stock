@@ -29,9 +29,8 @@ const (
 	VolumeSMAPeriod = 20 // 20-day SMA for volume
 	MinDataPoints   = 21 // Minimum 1 month of trading data
 
-	// Moving average periods
-	EMA9   = 9
-	EMA21  = 21
-	EMA50  = 50
-	SMA200 = 200
+	// RSI14 is the Wilder RSI length of the rsi_14 / rsi_ma_14 screener metrics
+	// (the chart's RSI uses the config's period instead). It is not the smoothing
+	// length: the moving-average and RSI-smoothing periods live in market/overlay.go.
+	RSI14 = 14
 )

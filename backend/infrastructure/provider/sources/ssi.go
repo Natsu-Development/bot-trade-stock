@@ -48,15 +48,17 @@ type ssiChartData struct {
 
 // SSIProvider implements Provider using SSI iBoard API.
 type SSIProvider struct {
-	client  *http.Client
-	baseURL string
+	client   *http.Client
+	baseURL  string
+	marketTz *time.Location
 }
 
-// NewSSI creates a new SSI provider.
-func NewSSI(client *http.Client) contract.Provider {
+// NewSSI creates a new SSI provider that requests and dates bars in marketTz.
+func NewSSI(client *http.Client, marketTz *time.Location) contract.Provider {
 	return &SSIProvider{
-		client:  client,
-		baseURL: ssiBaseURL,
+		client:   client,
+		baseURL:  ssiBaseURL,
+		marketTz: marketTz,
 	}
 }
 
@@ -68,12 +70,13 @@ func (p *SSIProvider) FetchBars(
 	ctx context.Context,
 	q marketvo.MarketDataQuery,
 ) ([]marketvo.MarketData, error) {
+	from, to := marketDayRange(q, p.marketTz)
 	url := fmt.Sprintf("%s/statistics/charts/history?resolution=%s&symbol=%s&from=%d&to=%d",
 		p.baseURL,
 		MapIntervalToTradingView(string(q.Interval)),
 		q.Symbol,
-		q.StartDate.Unix(),
-		q.EndDate.Add(24*time.Hour).Unix(),
+		from,
+		to,
 	)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -118,7 +121,7 @@ func (p *SSIProvider) FetchBars(
 		Lows:       chartResp.Data.Lows,
 		Closes:     chartResp.Data.Closes,
 		Volumes:    chartResp.Data.Volumes,
-	})
+	}, p.marketTz)
 
 	zap.L().Debug("FetchBars data",
 		zap.String("provider", ssiName),

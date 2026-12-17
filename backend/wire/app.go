@@ -14,6 +14,7 @@ import (
 	appPrep "backend/application/usecase/analyze/prep"
 	appRsi "backend/application/usecase/analyze/rsi"
 	appTrendline "backend/application/usecase/analyze/trendline"
+	appHistory "backend/application/usecase/history"
 	"backend/application/usecase/metrics"
 	"backend/config"
 	alertservice "backend/domain/config/service"
@@ -31,6 +32,7 @@ type AppServices struct {
 	ConfigUC     *usecase.ConfigUseCase
 	StockMetrics *metrics.UseCase
 	Analyzer     *appAnalyze.AnalyzeUseCase
+	ChartHistory *appHistory.UseCase
 
 	// Scheduler
 	Scheduler *appService.JobScheduler
@@ -45,10 +47,12 @@ func NewAppServices(cfg *config.InfraConfig, infra *Infra) (*AppServices, error)
 	stockMetricsRepo := mongodb.NewStockMetricsRepository(infra.DB, cfg.MongoDBDatabase, "stock_metrics")
 	stockBarsRepo := mongodb.NewStockBarsRepository(infra.DB, cfg.MongoDBDatabase, "stock_bars")
 
-	// Gateway (provider pool implements MarketDataGateway)
+	// Gateway and stock lister (the provider pool implements both)
 	var gateway outbound.MarketGateway
+	var stockLister outbound.StockLister
 	if infra.ProviderPool != nil {
 		gateway = infra.ProviderPool
+		stockLister = infra.ProviderPool
 	}
 
 	// Notifier
@@ -86,19 +90,21 @@ func NewAppServices(cfg *config.InfraConfig, infra *Infra) (*AppServices, error)
 	//   - Compute: the screener's per-config SignalFlags (LRU-cached).
 	//   - AlertCompute: the watchlist's per-config AlertTrendline, eager-published into
 	//     trendlineStore after each refresh (via the metrics orchestrator's Refresh).
-	signalComputeUC, err := metrics.NewSignalComputeUseCase(snapshotStore, configRepo, cfg.SignalsLRUSize)
+	signalComputeUC, err := metrics.NewSignalComputeUseCase(configRepo, cfg.SignalsLRUSize)
 	if err != nil {
 		return nil, fmt.Errorf("init signal-compute use case: %w", err)
 	}
 	alertComputeUC := metrics.NewAlertComputeUseCase(snapshotStore, configRepo, trendlineStore)
 
-	// Metrics orchestrator: Refresh runs the Layer-1 base pipeline then eagerly
-	// recomputes per-config alert trendlines. Bound as the StockMetricsManager so
-	// BOTH the refresh job and the HTTP handler route through it — alert recompute
-	// stays covered for every refresh driver.
+	// Metrics orchestrator: Refresh runs the refresh phases (fetch → compute → save →
+	// publish) then eagerly recomputes per-config alert trendlines. Bound as the
+	// StockMetricsManager so BOTH the refresh job and the HTTP handler route through it.
 	metricsUC := metrics.NewStockMetricsUseCase(
-		gateway, stockMetricsRepo, stockBarsRepo, configRepo,
-		cfg.StockRefresh.Concurrency, cfg.AnalysisWindowBars, snapshotStore,
+		gateway, stockLister, stockMetricsRepo, stockBarsRepo, snapshotStore,
+		metrics.RefreshConfig{
+			WindowBars:  cfg.AnalysisWindowBars,
+			Concurrency: cfg.StockRefresh.Concurrency,
+		},
 		signalComputeUC, alertComputeUC,
 	)
 	// Fresh-on-edit: a config save recomputes that config's per-config alert levels
@@ -117,37 +123,32 @@ func NewAppServices(cfg *config.InfraConfig, infra *Infra) (*AppServices, error)
 	// empty until the first daily cron refresh's eager publish recomputes them. The
 	// watchlist tick treats empty levels as "no fire", so this is safe.
 
-	// Shared DataPreparer (DRY - used by orchestrator and jobs)
+	// Analysis input of GET /analyze and the alert jobs (window + warm-up, ADR-0010)
 	dataPreparer := appPrep.NewPreparer(configUC, gateway)
 
 	// Specialized use cases for jobs (pure analysis, no I/O)
 	bullishRSIUC := appRsi.NewBullishRSIUseCase()
 	bearishRSIUC := appRsi.NewBearishRSIUseCase()
-	breakoutUC := appTrendline.NewBreakoutUseCase()
-	breakdownUC := appTrendline.NewBreakdownUseCase()
+	trendlineUC := appTrendline.NewTrendlineUseCase()
 
-	// Unified analyzer for API
-	analyzer := appAnalyze.NewAnalyzer(configUC, gateway)
+	// GET /analyze: analysis + the window's chart bars
+	analyzer := appAnalyze.NewAnalyzer(dataPreparer)
+
+	// GET /history: chart scroll-back (older bars with warmed-up indicator lines)
+	chartHistory := appHistory.NewUseCase(dataPreparer)
 
 	// Scheduler with cron adapter
-	loc, err := time.LoadLocation(cfg.CronTimezone)
-	if err != nil {
-		zap.L().Warn("Invalid cron timezone, using UTC", zap.String("timezone", cfg.CronTimezone), zap.Error(err))
-		loc = time.UTC
-	}
-	cronAdapter := infraCron.NewAdapter(loc)
+	cronAdapter := infraCron.NewAdapter(cfg.MarketTimezone)
 	scheduler := appService.NewJobScheduler(cronAdapter)
 
-	// Build job dependencies. MarketTimezone re-uses the cron-scheduler's
-	// loaded *time.Location so the binary has a single source of truth for
-	// "what is Vietnam time?" — consumed by WatchlistJob's HoSE session gate
-	// (see backend/domain/shared/valueobject/market/session.go).
+	// Build job dependencies. MarketTimezone is the same MARKET_TIMEZONE the scheduler
+	// and the providers use — consumed by WatchlistJob's HoSE session gate
+	// (market/session.go).
 	jobDeps := jobsRegistry.JobDependencies{
 		Preparer:            dataPreparer,
 		BullishRSIUC:        bullishRSIUC,
 		BearishRSIUC:        bearishRSIUC,
-		BreakoutUC:          breakoutUC,
-		BreakdownUC:         breakdownUC,
+		TrendlineUC:         trendlineUC,
 		StockMetricsManager: metricsUC,
 		Notifier:            notifier,
 		ConfigRepo:          configRepo,
@@ -155,7 +156,7 @@ func NewAppServices(cfg *config.InfraConfig, infra *Infra) (*AppServices, error)
 		WatchlistEvaluator:  alertEvaluator,
 		ConditionDisabler:   conditionDisabler,
 		Config:              cfg,
-		MarketTimezone:      loc,
+		MarketTimezone:      cfg.MarketTimezone,
 		SnapshotStore:       snapshotStore,
 		AlertTrendlineStore: trendlineStore,
 	}
@@ -177,6 +178,7 @@ func NewAppServices(cfg *config.InfraConfig, infra *Infra) (*AppServices, error)
 		ConfigUC:     configUC,
 		StockMetrics: metricsUC,
 		Analyzer:     analyzer,
+		ChartHistory: chartHistory,
 		Scheduler:    scheduler,
 	}, nil
 }

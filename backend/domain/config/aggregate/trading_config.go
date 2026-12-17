@@ -37,35 +37,6 @@ type TradingConfig struct {
 	UpdatedAt time.Time                   `bson:"updated_at"`
 }
 
-// NewTradingConfig creates a new TradingConfig with validation.
-// Requires all configuration parameters to be explicitly provided.
-func NewTradingConfig(
-	id valueobject.ConfigID,
-	rsiPeriod valueobject.RSIPeriod,
-	pivotPeriod valueobject.PivotPeriod,
-	divergence valueobject.Divergence,
-	trendline valueobject.Trendline,
-	signalDaysThreshold int,
-) (*TradingConfig, error) {
-	cfg := &TradingConfig{
-		ID:                  id,
-		RSIPeriod:           rsiPeriod,
-		PivotPeriod:         pivotPeriod,
-		Divergence:          divergence,
-		Trendline:           trendline,
-		SignalDaysThreshold: signalDaysThreshold,
-		Telegram:            valueobject.Telegram{Enabled: false},
-		CreatedAt:           time.Now(),
-		UpdatedAt:           time.Now(),
-	}
-
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
-	return cfg, nil
-}
-
 // Merge combines a partial update into this config, returning a new config
 // with all invariants validated. Only non-zero/empty fields from the update
 // override existing values.

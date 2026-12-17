@@ -1,27 +1,24 @@
 package handler
 
 import (
-	"errors"
 	"net/http"
 
 	"backend/application/port/inbound"
-	"backend/domain/config"
-	marketvo "backend/domain/shared/valueobject/market"
+	"backend/presentation/http/helper"
 	"backend/presentation/http/response"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
-// AnalyzeHandler handles unified analysis HTTP requests.
+// AnalyzeHandler serves GET /analyze/:symbol: the analysis (divergences,
+// trendlines, signals) plus the chart bars of the window.
 type AnalyzeHandler struct {
 	analyzer   inbound.Analyzer
 	windowBars int
 }
 
-// NewAnalyzeHandler creates a new unified analyze handler.
-// windowBars is the operator-set bar count (ANALYSIS_WINDOW_BARS), interval-scaled
-// into the fetch span per request.
+// NewAnalyzeHandler creates the analyze handler. windowBars is the operator-set bar
+// count (ANALYSIS_WINDOW_BARS), interval-scaled into the fetch span per request.
 func NewAnalyzeHandler(analyzer inbound.Analyzer, windowBars int) *AnalyzeHandler {
 	return &AnalyzeHandler{
 		analyzer:   analyzer,
@@ -31,7 +28,7 @@ func NewAnalyzeHandler(analyzer inbound.Analyzer, windowBars int) *AnalyzeHandle
 
 // Analyze handles GET /analyze/:symbol request.
 // Returns a unified response containing bullish divergence, bearish divergence,
-// and trendline signals in a single API call.
+// trendline signals and the window's chart bars (price_history) in a single API call.
 //
 // Query parameters:
 //   - config_id (required): Configuration ID for analysis
@@ -41,51 +38,17 @@ func NewAnalyzeHandler(analyzer inbound.Analyzer, windowBars int) *AnalyzeHandle
 // startDate is automatically calculated as (end_date - the interval-scaled
 // fetch span for the operator-set window bar count).
 func (h *AnalyzeHandler) Analyze(c *gin.Context) {
-	configID := c.Query("config_id")
-	if configID == "" {
-		response.BadRequest(c, "config_id is required")
+	endDate := c.Query("end_date")
+	configID, query, ok := helper.ChartQuery(c, endDate, h.windowBars)
+	if !ok {
 		return
 	}
 
-	// Scale the operator-set window bar count by interval cadence so
-	// weekly/monthly fetches return enough bars for the RSI/pivot/divergence
-	// pipeline.
-	intervalStr := c.DefaultQuery("interval", "1D")
-	interval, err := marketvo.NewInterval(intervalStr)
+	ctx := c.Request.Context()
+	result, err := h.analyzer.Execute(ctx, query, configID)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		helper.RespondChartErr(c, err)
 		return
 	}
-	span := marketvo.FetchSpanForBars(interval, h.windowBars)
-
-	// endDate defaults to today, startDate is calculated from the fetch span.
-	query, err := marketvo.NewMarketDataQuery(
-		c.Param("symbol"),
-		c.Query("end_date"),
-		intervalStr,
-		span,
-	)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-
-	// Execute analysis use case - returns DTO ready for JSON marshaling
-	result, err := h.analyzer.Execute(c.Request.Context(), query, configID)
-	if err != nil {
-		if errors.Is(err, config.ErrConfigNotFound) {
-			response.NotFound(c, "configuration")
-			return
-		}
-		zap.L().Error("Analysis failed",
-			zap.String("symbol", string(query.Symbol)),
-			zap.String("configID", configID),
-			zap.Error(err),
-		)
-		response.InternalError(c, "Internal server error")
-		return
-	}
-
-	// Return result directly - DTO has JSON tags for API marshaling
 	response.Success(c, http.StatusOK, result)
 }

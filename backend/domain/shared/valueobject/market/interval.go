@@ -49,16 +49,13 @@ func NewInterval(value string) (Interval, error) {
 	}
 }
 
-// FetchSpanDays is a calendar-day window of historical data to fetch for analysis.
-type FetchSpanDays int
-
-// FetchSpanForBars converts a desired bar count into the calendar-day fetch span
-// needed to obtain it for the given interval (bars × daysPerBar). Pure — no I/O,
+// FetchSpanForBars converts a desired bar count into the number of calendar days
+// to fetch to obtain it for the given interval (bars × daysPerBar). Pure — no I/O,
 // no cap. A daily-tuned bar count would otherwise return too few weekly/monthly
 // bars and starve the RSI / pivot / divergence pipeline; daysPerBar holds the
 // per-interval scaling factors.
-func FetchSpanForBars(i Interval, bars int) FetchSpanDays {
-	return FetchSpanDays(float64(bars) * daysPerBar(i))
+func FetchSpanForBars(i Interval, bars int) int {
+	return int(float64(bars) * daysPerBar(i))
 }
 
 // daysPerBar returns the calendar-days-of-fetch headroom factor per requested bar

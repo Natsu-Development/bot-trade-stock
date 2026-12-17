@@ -19,7 +19,7 @@ import (
 type ProviderPool struct {
 	providers []*WrappedProvider
 	primary   string
-	rrIndex   int32
+	rrIndex   uint32 // shared round-robin rotation slot (wraps safely)
 }
 
 // Verify interface compliance at compile time.
@@ -46,32 +46,37 @@ func NewProviderPool(providers []*WrappedProvider, primary string) (*ProviderPoo
 	return nil, fmt.Errorf("primary provider %q not found in provider pool", primary)
 }
 
-// FetchData fetches stock data using round-robin selection.
+// FetchData fetches stock data, trying each healthy provider once in round-robin
+// order (see fetchOrder) until one returns bars.
 func (p *ProviderPool) FetchData(ctx context.Context, q marketvo.MarketDataQuery) ([]marketvo.MarketData, error) {
-	tried := make(map[int]bool)
+	order := p.fetchOrder()
 
-	for {
-		idx := p.selectProvider()
-		if tried[idx] {
-			// Tried all providers
-			return nil, fmt.Errorf("all providers failed for symbol %s", q.Symbol)
-		}
-		tried[idx] = true
-
+	// Stays true only while every provider asked answered "no data"; then nothing
+	// exists for the query as far as the pool can tell — wrap ErrNoMarketData. An
+	// unhealthy provider skipped by fetchOrder is never asked again until a restart,
+	// so it must not turn a real no-data answer into a failure. Any provider error
+	// makes it a plain (retryable) error.
+	allNoData := true
+	for _, idx := range order {
 		result, err := p.providers[idx].FetchObserved(ctx, q)
-		if err != nil {
-			if !errors.Is(err, contract.ErrNoData) {
-				zap.L().Error("Provider failed",
-					zap.String("provider", p.providers[idx].Name()),
-					zap.String("symbol", string(q.Symbol)),
-					zap.Error(err),
-				)
-			}
-			continue
+		if err == nil {
+			return result, nil
 		}
-
-		return result, nil
+		if errors.Is(err, contract.ErrNoData) {
+			continue // provider is healthy, it just has no bars: try the next one without logging
+		}
+		allNoData = false
+		zap.L().Error("Provider failed",
+			zap.String("provider", p.providers[idx].Name()),
+			zap.String("symbol", string(q.Symbol)),
+			zap.Error(err),
+		)
 	}
+
+	if allNoData && len(order) > 0 {
+		return nil, fmt.Errorf("no provider has data for symbol %s: %w", q.Symbol, outbound.ErrNoMarketData)
+	}
+	return nil, fmt.Errorf("all providers failed for symbol %s", q.Symbol)
 }
 
 // ListAllStocks lists all stocks using the primary provider.
@@ -90,26 +95,34 @@ func (p *ProviderPool) ListAllStocks(ctx context.Context) ([]marketvo.StockInfo,
 	return nil, fmt.Errorf("primary provider %q not found", p.primary)
 }
 
-// selectProvider returns next healthy provider. Falls back to primary if all unhealthy.
-func (p *ProviderPool) selectProvider() int {
-	if len(p.providers) == 0 {
-		return 0
+// fetchOrder returns the provider indices one FetchData call tries: every healthy
+// provider once, in round-robin order from the next shared rotation slot, or just
+// the primary when none is healthy. The rotation slot is taken once per call, so
+// concurrent calls spread the load without making each other skip or repeat a
+// provider.
+func (p *ProviderPool) fetchOrder() []int {
+	n := len(p.providers)
+	if n == 0 {
+		return nil
 	}
 
-	// Round-robin: try each provider once
-	start := int(atomic.AddInt32(&p.rrIndex, 1)-1) % len(p.providers)
-	for i := 0; i < len(p.providers); i++ {
-		idx := (start + i) % len(p.providers)
+	start := int((atomic.AddUint32(&p.rrIndex, 1) - 1) % uint32(n))
+	order := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		idx := (start + i) % n
 		if p.providers[idx].IsHealthy() {
-			return idx
+			order = append(order, idx)
 		}
 	}
+	if len(order) > 0 {
+		return order
+	}
 
-	// All unhealthy - return primary
+	// All unhealthy - try the primary alone.
 	for i, wp := range p.providers {
 		if wp.Name() == p.primary {
-			return i
+			return []int{i}
 		}
 	}
-	return 0
+	return []int{0}
 }

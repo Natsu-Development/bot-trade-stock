@@ -18,10 +18,16 @@ import (
 // after publish — every field (and the maps/slices they hold) MUST be treated as
 // read-only by callers.
 type Snapshot struct {
-	Base     map[string]*metricsagg.StockMetrics
-	Ranked   []*metricsagg.StockMetrics
-	Bars     map[string][]marketvo.MarketData
-	CachedAt time.Time
+	Base   map[string]*metricsagg.StockMetrics
+	Ranked []*metricsagg.StockMetrics
+	// Bars holds each symbol's daily bars, oldest first.
+	Bars map[string][]marketvo.MarketData
+	// WeeklyBars holds the weekly (1W) bars fetched by the same refresh as Bars and
+	// published with the same CachedAt. A symbol absent here has no weekly data, so
+	// its weekly flags are false. nil when the snapshot was reloaded at boot without
+	// usable weekly bars.
+	WeeklyBars map[string][]marketvo.MarketData
+	CachedAt   time.Time
 }
 
 // SnapshotStore holds the single immutable Snapshot, published with ONE atomic
@@ -50,26 +56,4 @@ func (s *SnapshotStore) Publish(snap *Snapshot) {
 // is a self-consistent set from one atomic load; callers MUST treat it read-only.
 func (s *SnapshotStore) Load() *Snapshot {
 	return s.current.Load()
-}
-
-// MetricsBySymbol returns the lock-free symbol→metrics lookup from the current
-// snapshot, or nil before the cache is loaded. Shared across all readers and MUST
-// NOT be mutated — each refresh swaps in a fresh snapshot.
-func (s *SnapshotStore) MetricsBySymbol() map[string]*metricsagg.StockMetrics {
-	if snap := s.current.Load(); snap != nil {
-		return snap.Base
-	}
-	return nil
-}
-
-// BarSeries exposes the current snapshot's bars and CachedAt stamp to the Layer-2
-// compute use cases. Returns ok=false before the first snapshot is published. bars
-// and cachedAt come from ONE atomic Load, so they are always from the same
-// publish; the bars map is immutable-after-publish and must not be mutated.
-func (s *SnapshotStore) BarSeries() (bars map[string][]marketvo.MarketData, cachedAt time.Time, ok bool) {
-	snap := s.current.Load()
-	if snap == nil {
-		return nil, time.Time{}, false
-	}
-	return snap.Bars, snap.CachedAt, true
 }

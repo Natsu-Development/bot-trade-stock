@@ -49,15 +49,17 @@ type vietcapOHLCItem struct {
 
 // VietCapProvider implements Provider using VietCap Trading API.
 type VietCapProvider struct {
-	client  *http.Client
-	baseURL string
+	client   *http.Client
+	baseURL  string
+	marketTz *time.Location
 }
 
-// NewVietCap creates a new VietCap provider.
-func NewVietCap(client *http.Client) contract.Provider {
+// NewVietCap creates a new VietCap provider that requests and dates bars in marketTz.
+func NewVietCap(client *http.Client, marketTz *time.Location) contract.Provider {
 	return &VietCapProvider{
-		client:  client,
-		baseURL: vietcapBaseURL,
+		client:   client,
+		baseURL:  vietcapBaseURL,
+		marketTz: marketTz,
 	}
 }
 
@@ -69,11 +71,12 @@ func (p *VietCapProvider) FetchBars(
 	ctx context.Context,
 	q marketvo.MarketDataQuery,
 ) ([]marketvo.MarketData, error) {
+	from, to := marketDayRange(q, p.marketTz)
 	reqBody := vietcapOHLCRequest{
 		TimeFrame: mapIntervalToVietCapTimeFrame(string(q.Interval)),
 		Symbols:   []string{string(q.Symbol)},
-		From:      q.StartDate.Unix(),
-		To:        q.EndDate.Add(24 * time.Hour).Unix(),
+		From:      from,
+		To:        to,
 	}
 
 	jsonBody, err := json.Marshal(reqBody)
@@ -125,7 +128,7 @@ func (p *VietCapProvider) FetchBars(
 		Lows:       ohlcItems[0].L,
 		Closes:     ohlcItems[0].C,
 		Volumes:    ohlcItems[0].V,
-	})
+	}, p.marketTz)
 
 	zap.L().Debug("FetchBars data",
 		zap.String("provider", vietcapName),

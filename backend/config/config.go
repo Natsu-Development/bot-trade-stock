@@ -71,8 +71,10 @@ type InfraConfig struct {
 	LogLevel    string
 	Environment string // development, production
 
-	// Cron Configuration
-	CronTimezone string // Cron scheduler timezone (e.g., "Asia/Ho_Chi_Minh")
+	// MarketTimezone is the market's clock (MARKET_TIMEZONE, e.g. "Asia/Ho_Chi_Minh"),
+	// loaded once: the providers' request range and bar dates, cron schedules, and the
+	// HoSE session gate.
+	MarketTimezone *time.Location
 
 	// SSI Configuration
 	SSICredentialsEnvPath string // Path to the SSI credentials env file (SSI_CREDENTIALS_ENV_PATH)
@@ -126,8 +128,8 @@ func LoadInfraFromEnv() (*InfraConfig, error) {
 	cfg.LogLevel = getLogLevelEnv("LOG_LEVEL", &errors)
 	cfg.Environment = getEnvironmentEnv("ENVIRONMENT", &errors)
 
-	// Cron Configuration
-	cfg.CronTimezone = getStringEnv("CRON_TIMEZONE", &errors)
+	// Market timezone: a wrong zone would shift every bar's date, so it fails startup
+	cfg.MarketTimezone = getTimezoneEnv("MARKET_TIMEZONE", &errors)
 
 	// SSI Configuration
 	// Credentials are required + fail-fast verified only in production, where SSI
@@ -195,19 +197,5 @@ func loadWatchlistConfig(errors *[]string) JobConfig {
 				Schedule: getStringEnv("WATCHLIST_SCHEDULE", errors),
 			},
 		},
-	}
-}
-
-// LoggerConfig holds logger-specific configuration.
-type LoggerConfig struct {
-	Level       string
-	Environment string
-}
-
-// Logger returns the logger configuration.
-func (c *InfraConfig) Logger() LoggerConfig {
-	return LoggerConfig{
-		Level:       c.LogLevel,
-		Environment: c.Environment,
 	}
 }

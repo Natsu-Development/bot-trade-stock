@@ -6,7 +6,7 @@ import (
 	"sort"
 
 	metricsagg "backend/domain/metrics/aggregate"
-	periodvo "backend/domain/metrics/valueobject"
+	metricsvo "backend/domain/metrics/valueobject"
 	indicatorsvc "backend/domain/shared/service"
 	marketvo "backend/domain/shared/valueobject/market"
 )
@@ -55,121 +55,107 @@ var periodRankingConfigs = []periodConfig{
 	},
 }
 
-// CalculateBaseMetrics computes the per-stock base metrics (period returns,
-// volume, price, moving averages) for a single stock from its price history.
-// Returns nil if there is insufficient data (less than MinDataPoints). Period
-// returns are computed for periods with enough data and left zero otherwise; the
-// cross-universe RS percentile ratings are assigned later in RankAll.
-func (c *Calculator) CalculateBaseMetrics(symbol, exchange, name string, priceHistory []marketvo.MarketData) *metricsagg.StockMetrics {
-	n := len(priceHistory)
-
-	if n < periodvo.MinDataPoints {
-		return nil
+// CalculateBaseMetrics computes the bar metrics on the latest of bars, for any
+// interval. A moving average without enough bars is 0; RSI values are nil until
+// formed. Empty bars give the zero value.
+func (c *Calculator) CalculateBaseMetrics(bars []marketvo.MarketData) metricsvo.BarMetrics {
+	if len(bars) == 0 {
+		return metricsvo.BarMetrics{}
 	}
-
-	// Parse and validate exchange
-	exch, err := marketvo.NewExchange(exchange)
-	if err != nil {
-		return nil // Invalid exchange, skip this stock
+	volume, volumeSMA := volumeSMA20(bars)
+	rsi := calculateRSIMetrics(bars)
+	closes := marketvo.FieldClose.ValuesFrom(bars)
+	last := len(bars) - 1
+	return metricsvo.BarMetrics{
+		PriceChangePct: priceChangePct(bars),
+		CurrentVolume:  volume,
+		VolumeSMA20:    volumeSMA,
+		VolumeVsSMA:    volumeVsSMA(volume, volumeSMA),
+		EMA9:           indicatorsvc.EMASeries(closes, marketvo.EMAFastPeriod)[last],
+		EMA21:          indicatorsvc.EMASeries(closes, marketvo.EMASlowPeriod)[last],
+		SMA50:          indicatorsvc.SMASeries(closes, marketvo.MA50Period)[last],
+		SMA200:         indicatorsvc.SMASeries(closes, marketvo.MA200Period)[last],
+		RSI14:          rsi.rsi,
+		RSIMA14:        rsi.rsiMA,
 	}
-
-	metrics := &metricsagg.StockMetrics{
-		Symbol:   marketvo.Symbol(symbol),
-		Name:     name,
-		Exchange: exch,
-	}
-
-	// Calculate cumulative returns (from period start to today)
-	// Data is assumed to be sorted oldest to newest
-	todayPrice := priceHistory[n-1].Close
-
-	// Calculate each period only if enough data is available
-	if n >= periodvo.Period1M.TradingDays {
-		price1M := priceHistory[n-periodvo.Period1M.TradingDays].Close
-		metrics.PeriodReturns.P1 = roundTo4Decimals(priceRatio(price1M, todayPrice))
-	}
-
-	if n >= periodvo.Period3M.TradingDays {
-		price3M := priceHistory[n-periodvo.Period3M.TradingDays].Close
-		metrics.PeriodReturns.P3 = roundTo4Decimals(priceRatio(price3M, todayPrice))
-	}
-
-	if n >= periodvo.Period6M.TradingDays {
-		price6M := priceHistory[n-periodvo.Period6M.TradingDays].Close
-		metrics.PeriodReturns.P6 = roundTo4Decimals(priceRatio(price6M, todayPrice))
-	}
-
-	if n >= periodvo.Period9M.TradingDays {
-		price9M := priceHistory[n-periodvo.Period9M.TradingDays].Close
-		metrics.PeriodReturns.P9 = roundTo4Decimals(priceRatio(price9M, todayPrice))
-	}
-
-	if n >= periodvo.Period52W.TradingDays {
-		price12M := priceHistory[n-periodvo.Period52W.TradingDays].Close
-		metrics.PeriodReturns.P12 = roundTo4Decimals(priceRatio(price12M, todayPrice))
-	}
-
-	// Calculate volume metrics
-	metrics.CurrentVolume, metrics.VolumeSMA20 = c.calculateVolumeSMA20(priceHistory)
-
-	// Calculate price metrics
-	metrics.CurrentPrice = priceHistory[n-1].Close
-	if n >= 2 {
-		prevClose := priceHistory[n-2].Close
-		if prevClose > 0 {
-			metrics.PriceChangePct = roundTo4Decimals((metrics.CurrentPrice - prevClose) / prevClose * 100)
-		}
-	}
-
-	// Calculate moving averages
-	metrics.EMA9 = indicatorsvc.CalculateEMA(priceHistory, periodvo.EMA9)
-	metrics.EMA21 = indicatorsvc.CalculateEMA(priceHistory, periodvo.EMA21)
-	metrics.EMA50 = indicatorsvc.CalculateEMA(priceHistory, periodvo.EMA50)
-	metrics.SMA200 = indicatorsvc.CalculateSMA(priceHistory, periodvo.SMA200)
-
-	return metrics
 }
 
-// calculateVolumeSMA20 calculates the current volume and 20-day SMA of volume.
-func (c *Calculator) calculateVolumeSMA20(priceHistory []marketvo.MarketData) (currentVolume, sma20 int64) {
-	n := len(priceHistory)
-	if n == 0 {
-		return 0, 0
-	}
-
-	// Current volume is the last day's volume
-	currentVolume = priceHistory[n-1].Volume
-
-	// Calculate SMA20 if we have enough data
-	if n < periodvo.VolumeSMAPeriod {
-		// Not enough data for SMA20, use average of available data
-		var sum int64
-		for _, p := range priceHistory {
-			sum += p.Volume
+// CalculatePeriodReturns returns the price ratio over each RS period (1.25 = +25%),
+// or 0 for a period longer than the history. Daily bars only: periods count
+// trading days.
+func (c *Calculator) CalculatePeriodReturns(daily []marketvo.MarketData) metricsvo.PeriodReturns {
+	n := len(daily)
+	ratio := func(p metricsvo.Period) float64 {
+		if n < p.TradingDays {
+			return 0
 		}
-		sma20 = sum / int64(n)
-		return currentVolume, sma20
+		return roundTo4Decimals(priceRatio(daily[n-p.TradingDays].Close, daily[n-1].Close))
+	}
+	return metricsvo.PeriodReturns{
+		P1:  ratio(metricsvo.Period1M),
+		P3:  ratio(metricsvo.Period3M),
+		P6:  ratio(metricsvo.Period6M),
+		P9:  ratio(metricsvo.Period9M),
+		P12: ratio(metricsvo.Period52W),
+	}
+}
+
+// volumeVsSMA is how far the latest volume is above its 20-bar average, in percent
+// (50 means 50% above); 0 when there is no average.
+func volumeVsSMA(current, sma int64) float64 {
+	if sma == 0 {
+		return 0
+	}
+	return float64(current-sma) / float64(sma) * 100
+}
+
+// priceChangePct is the latest close's change vs the previous bar's close, in percent.
+func priceChangePct(bars []marketvo.MarketData) float64 {
+	n := len(bars)
+	if n < 2 || bars[n-2].Close <= 0 {
+		return 0
+	}
+	prev := bars[n-2].Close
+	return roundTo4Decimals((bars[n-1].Close - prev) / prev * 100)
+}
+
+// rsiMetrics is the latest RSI(14) and its EMA(14) smoothing line. Both are nil
+// until both lines are formed on the latest bar.
+type rsiMetrics struct {
+	rsi, rsiMA *float64
+}
+
+// calculateRSIMetrics returns the latest RSI(14) and its EMA(14) smoothing line,
+// or both nil when the smoothing line is not formed yet on the latest bar.
+// Readiness is decided by bar index, not by a 0 value: after an unbroken decline
+// RSI is legitimately exactly 0 (and so is its EMA), which is a pointer to 0.
+func calculateRSIMetrics(priceHistory []marketvo.MarketData) rsiMetrics {
+	withRSI := indicatorsvc.CalculateRSI(priceHistory, metricsvo.RSI14)
+	n := len(withRSI)
+	if n == 0 || n-1 < indicatorsvc.RSISmoothingStart(metricsvo.RSI14) {
+		return rsiMetrics{}
 	}
 
-	// Calculate 20-day SMA (last 20 days, excluding today for proper comparison)
+	ma := indicatorsvc.RSISmoothingSeries(withRSI, metricsvo.RSI14)
+	rsi, rsiMA := withRSI[n-1].RSI, ma[n-1]
+	return rsiMetrics{rsi: &rsi, rsiMA: &rsiMA}
+}
+
+// volumeSMA20 returns the latest bar's volume and the mean volume of the
+// VolumeSMAPeriod bars before it. With fewer bars than that, every bar is
+// averaged, the latest included; with exactly VolumeSMAPeriod bars the ones
+// before the latest are averaged. bars must not be empty.
+func volumeSMA20(bars []marketvo.MarketData) (current, sma int64) {
+	n := len(bars)
+	window := bars
+	if n >= metricsvo.VolumeSMAPeriod {
+		window = bars[max(0, n-1-metricsvo.VolumeSMAPeriod) : n-1]
+	}
 	var sum int64
-	startIdx := n - periodvo.VolumeSMAPeriod - 1 // Start from 21 days ago
-	if startIdx < 0 {
-		startIdx = 0
+	for _, b := range window {
+		sum += b.Volume
 	}
-	endIdx := n - 1 // Up to (but not including) today
-
-	count := 0
-	for i := startIdx; i < endIdx && count < periodvo.VolumeSMAPeriod; i++ {
-		sum += priceHistory[i].Volume
-		count++
-	}
-
-	if count > 0 {
-		sma20 = sum / int64(count)
-	}
-
-	return currentVolume, sma20
+	return bars[n-1].Volume, sum / int64(len(window))
 }
 
 // RankAll assigns percentile ratings (1-99) based on relative position among all stocks.

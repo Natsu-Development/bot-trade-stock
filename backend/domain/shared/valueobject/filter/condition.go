@@ -6,7 +6,7 @@ package filter
 // Op/Value usage:
 //   - field comparison (RhsField set): compare Field against RhsField — both must
 //     be price-or-MA and distinct, Op ∈ {>, <} (strict — both sides are floats),
-//     Value must be nil (e.g. EMA 9 > EMA 21, Price < EMA 50);
+//     Value must be nil (e.g. EMA 9 > EMA 21, Price < SMA 50);
 //   - float numeric field (current_price vs a number, % change, vol×SMA): a strict
 //     Op {>, <} plus a numeric Value (floats never land exactly on a threshold);
 //   - integer numeric field (RS ranks, share volumes): an ordering Op {>, >=, <, <=}
@@ -43,7 +43,7 @@ func (c Condition) BoolValue() bool { return FloatToBool(c.Val()) }
 func (c Condition) validate() error {
 	switch {
 	case c.RhsField != nil:
-		// Field-vs-field comparison (e.g. EMA 9 >= EMA 21, Price < EMA 50).
+		// Field-vs-field comparison (e.g. EMA 9 >= EMA 21, Price < SMA 50).
 		if !c.Field.IsPriceOrMA() || !c.RhsField.IsPriceOrMA() {
 			return ErrFieldComparisonField
 		}

@@ -2,26 +2,26 @@
 package service
 
 import (
+	"slices"
 	"sort"
 
 	analysisvo "backend/domain/analysis/valueobject"
 	marketvo "backend/domain/shared/valueobject/market"
 )
 
-// FindBullishDivergences detects bullish divergence patterns (Price LL, RSI HL).
-// Pure function - returns Divergence value objects directly.
-//
-// Parameters:
-//   - pivots: Pivot points to analyze (should be sorted by index, ideally descending)
-//   - rangeMin: Minimum bars between pivots
-//   - rangeMax: Maximum bars between pivots
-//
-// Returns: Slice of detected bullish divergences.
+// FindBullishDivergences detects bullish divergences (price lower low, RSI higher
+// low) between consecutive RSI low pivots of data, which must carry RSI. The
+// pivots use the fixed divergence pivot period on a padded copy (see
+// padForDivergence); rangeMin/rangeMax bound the bars between the two pivots.
+// Pure function; data is not modified.
 func FindBullishDivergences(
-	pivots []marketvo.MarketData,
+	data []marketvo.MarketData,
 	rangeMin, rangeMax int,
 ) []analysisvo.Divergence {
-	// Sort pivots descending (newer first) for proper iteration
+	// RSI low pivots with the fixed divergence period, on a padded copy so tail pivots
+	// count, newer pivots first for the pairwise scan.
+	padded := padForDivergence(data)
+	pivots := FindLowPivots(padded, marketvo.FieldRSI, analysisvo.DivergencePivotPeriod)
 	pivots = sortDescending(pivots)
 
 	var results []analysisvo.Divergence
@@ -46,7 +46,6 @@ func FindBullishDivergences(
 				Type:        analysisvo.BullishDivergence,
 				FirstPivot:  previous,
 				SecondPivot: current,
-				IsEarly:     false,
 			})
 		}
 	}
@@ -54,20 +53,17 @@ func FindBullishDivergences(
 	return results
 }
 
-// FindBearishDivergences detects bearish divergence patterns (Price HH, RSI LH).
-// Pure function - returns Divergence value objects directly.
-//
-// Parameters:
-//   - pivots: Pivot points to analyze (should be sorted by index, ideally descending)
-//   - rangeMin: Minimum bars between pivots
-//   - rangeMax: Maximum bars between pivots
-//
-// Returns: Slice of detected bearish divergences.
+// FindBearishDivergences detects bearish divergences (price higher high, RSI lower
+// high) between consecutive RSI high pivots of data, which must carry RSI. Same
+// pivot rules as FindBullishDivergences. Pure function; data is not modified.
 func FindBearishDivergences(
-	pivots []marketvo.MarketData,
+	data []marketvo.MarketData,
 	rangeMin, rangeMax int,
 ) []analysisvo.Divergence {
-	// Sort pivots descending (newer first) for proper iteration
+	// RSI high pivots with the fixed divergence period, on a padded copy so tail pivots
+	// count, newer pivots first for the pairwise scan.
+	padded := padForDivergence(data)
+	pivots := FindHighPivots(padded, marketvo.FieldRSI, analysisvo.DivergencePivotPeriod)
 	pivots = sortDescending(pivots)
 
 	var results []analysisvo.Divergence
@@ -92,81 +88,11 @@ func FindBearishDivergences(
 				Type:        analysisvo.BearishDivergence,
 				FirstPivot:  previous,
 				SecondPivot: current,
-				IsEarly:     false,
 			})
 		}
 	}
 
 	return results
-}
-
-// FindEarlyBearishDivergence detects forming bearish divergence using the current bar.
-// This is for early signal detection before the second pivot is confirmed.
-//
-// Parameters:
-//   - pivots: Confirmed pivot points (most recent first)
-//   - currentData: Current market data bar
-//
-// Returns: Early bearish divergence (IsEarly=true) if detected, zero value otherwise.
-func FindEarlyBearishDivergence(
-	pivots []marketvo.MarketData,
-	currentData marketvo.MarketData,
-) analysisvo.Divergence {
-	if len(pivots) == 0 || !currentData.HasRSI() {
-		return analysisvo.Divergence{}
-	}
-
-	// Sort newest-first so lastPivot is the most-recent pivot (FindHighPivots
-	// returns pivots in ascending index order).
-	pivots = sortDescending(pivots)
-	lastPivot := pivots[0]
-
-	// Bearish: Price makes Higher High, RSI makes Lower High
-	if currentData.High > lastPivot.High && currentData.RSI < lastPivot.RSI {
-		return analysisvo.Divergence{
-			Type:        analysisvo.BearishDivergence,
-			FirstPivot:  lastPivot,
-			SecondPivot: currentData,
-			IsEarly:     true,
-		}
-	}
-
-	return analysisvo.Divergence{}
-}
-
-// FindEarlyBullishDivergence detects a forming bullish divergence using the current bar.
-// Mirror of FindEarlyBearishDivergence for the bullish direction: it compares the current
-// bar against the most-recent low pivot before the second pivot is confirmed.
-//
-// Parameters:
-//   - pivots: Confirmed low pivot points (most recent first)
-//   - currentData: Current market data bar
-//
-// Returns: Early bullish divergence (IsEarly=true) if detected, zero value otherwise.
-func FindEarlyBullishDivergence(
-	pivots []marketvo.MarketData,
-	currentData marketvo.MarketData,
-) analysisvo.Divergence {
-	if len(pivots) == 0 || !currentData.HasRSI() {
-		return analysisvo.Divergence{}
-	}
-
-	// Sort newest-first so lastPivot is the most-recent pivot (FindLowPivots
-	// returns pivots in ascending index order).
-	pivots = sortDescending(pivots)
-	lastPivot := pivots[0]
-
-	// Bullish: Price makes Lower Low, RSI makes Higher Low
-	if currentData.Low < lastPivot.Low && currentData.RSI > lastPivot.RSI {
-		return analysisvo.Divergence{
-			Type:        analysisvo.BullishDivergence,
-			FirstPivot:  lastPivot,
-			SecondPivot: currentData,
-			IsEarly:     true,
-		}
-	}
-
-	return analysisvo.Divergence{}
 }
 
 // sortDescending sorts pivots by index in descending order (newer pivots first).
@@ -176,4 +102,12 @@ func sortDescending(pivots []marketvo.MarketData) []marketvo.MarketData {
 		return pivots[i].Index > pivots[j].Index
 	})
 	return pivots
+}
+
+// padForDivergence returns a copy of data with DivergencePivotPeriod-1 empty bars
+// (RSI 0) appended. The pivot finder ignores RSI-0 neighbours, so an RSI low/high
+// in the last bars counts as soon as every real bar after it is higher/lower (see
+// analysisvo.DivergencePivotPeriod).
+func padForDivergence(data []marketvo.MarketData) []marketvo.MarketData {
+	return slices.Concat(data, make([]marketvo.MarketData, analysisvo.DivergencePivotPeriod-1))
 }

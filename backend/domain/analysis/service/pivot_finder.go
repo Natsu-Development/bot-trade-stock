@@ -2,12 +2,16 @@
 package service
 
 import (
-	analysisvo "backend/domain/analysis/valueobject"
 	marketvo "backend/domain/shared/valueobject/market"
 )
 
 // FindHighPivots finds high pivot points in market data.
 // A high pivot is a point that is higher than all surrounding points within the pivot period.
+// A pivot needs pivotPeriod bars on each side, so the first and last pivotPeriod
+// bars are never pivots and a series shorter than 2*pivotPeriod+1 bars has none.
+// Bars whose field value is 0 (RSI warm-up, or padding bars) are never pivots and
+// are ignored as neighbours — RSI-divergence callers rely on this to include the
+// tail (see analysisvo.DivergencePivotPeriod).
 //
 // Parameters:
 //   - data: Market data array with Index properly initialized
@@ -17,20 +21,12 @@ import (
 // Returns: Slice of high pivot MarketData found in the data.
 func FindHighPivots(
 	data []marketvo.MarketData,
-	field analysisvo.PivotField,
+	field marketvo.BarField,
 	pivotPeriod int,
 ) []marketvo.MarketData {
 	var pivots []marketvo.MarketData
 
-	minRequired := pivotPeriod*2 + 1
-	if len(data) < minRequired {
-		return pivots
-	}
-
-	start := pivotPeriod
-	end := len(data) - pivotPeriod
-
-	for i := start; i < end; i++ {
+	for i := pivotPeriod; i < len(data)-pivotPeriod; i++ {
 		center := field.ValueFrom(data[i])
 		if center == 0 {
 			continue
@@ -46,6 +42,11 @@ func FindHighPivots(
 
 // FindLowPivots finds low pivot points in market data.
 // A low pivot is a point that is lower than all surrounding points within the pivot period.
+// A pivot needs pivotPeriod bars on each side, so the first and last pivotPeriod
+// bars are never pivots and a series shorter than 2*pivotPeriod+1 bars has none.
+// Bars whose field value is 0 (RSI warm-up, or padding bars) are never pivots and
+// are ignored as neighbours — RSI-divergence callers rely on this to include the
+// tail (see analysisvo.DivergencePivotPeriod).
 //
 // Parameters:
 //   - data: Market data array with Index properly initialized
@@ -55,20 +56,12 @@ func FindHighPivots(
 // Returns: Slice of low pivot MarketData found in the data.
 func FindLowPivots(
 	data []marketvo.MarketData,
-	field analysisvo.PivotField,
+	field marketvo.BarField,
 	pivotPeriod int,
 ) []marketvo.MarketData {
 	var pivots []marketvo.MarketData
 
-	minRequired := pivotPeriod*2 + 1
-	if len(data) < minRequired {
-		return pivots
-	}
-
-	start := pivotPeriod
-	end := len(data) - pivotPeriod
-
-	for i := start; i < end; i++ {
+	for i := pivotPeriod; i < len(data)-pivotPeriod; i++ {
 		center := field.ValueFrom(data[i])
 		if center == 0 {
 			continue
@@ -88,7 +81,7 @@ func isHighPivot(
 	data []marketvo.MarketData,
 	i int,
 	center float64,
-	field analysisvo.PivotField,
+	field marketvo.BarField,
 	pivotPeriod int,
 ) bool {
 	// Check left side: all neighbors must be less than center
@@ -116,7 +109,7 @@ func isLowPivot(
 	data []marketvo.MarketData,
 	i int,
 	center float64,
-	field analysisvo.PivotField,
+	field marketvo.BarField,
 	pivotPeriod int,
 ) bool {
 	// Check left side: all neighbors must be greater than center
